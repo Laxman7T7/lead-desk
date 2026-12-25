@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { startTestServer, addUser } from './helpers.js';
 
 test('health check responds', async () => {
@@ -37,4 +38,69 @@ test('admin can list leads', async () => {
   assert.equal(res.status, 200);
   assert.equal(res.body.length, 1);
   await t.close();
+});
+
+test('bug 1: digest includes late-night (post-midnight IST) leads even when server TZ is UTC', () => {
+  const script = `
+    import { openDb, migrate } from './server/db.js';
+    import { createMailer } from './server/lib/mailer.js';
+    import { runDigest } from './server/lib/digest.js';
+    const db = openDb(':memory:');
+    migrate(db);
+    // 00:30 AM IST on 2026-12-24 is 2026-12-23T19:00:00.000Z
+    db.prepare("INSERT INTO leads (name, email, message, team, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run('Night Owl', 'night@mail.example', 'Late enquiry', 'sales', '2026-12-23T19:00:00.000Z');
+    // Digest runs at 9:00 AM IST on 2026-12-25 -> 2026-12-25T03:30:00.000Z (covers 2026-12-24 IST)
+    const res = await runDigest(db, createMailer(db, { delayMs: 0 }), new Date('2026-12-25T03:30:00.000Z'));
+    if (res.count !== 1) {
+      console.error('Expected 1 lead, got', res.count, res);
+      process.exit(1);
+    }
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: process.cwd(),
+    env: { ...process.env, TZ: 'UTC' },
+  });
+});
+
+test('bug 2: leads today counter persists across separate app instances', async () => {
+  const { createApp } = await import('../server/app.js');
+  const { createMailer } = await import('../server/lib/mailer.js');
+  const t1 = await startTestServer();
+  await t1.request('/api/leads', { method: 'POST', body: { name: 'A', email: 'a@mail.example', message: 'Hi' } });
+
+  // Simulate a second Lambda instance sharing the same database
+  const app2 = createApp({ db: t1.db, mailer: createMailer(t1.db, { delayMs: 0 }) });
+  const server2 = await new Promise((resolve) => {
+    const s = app2.listen(0, () => resolve(s));
+  });
+  const res = await fetch(`http://127.0.0.1:${server2.address().port}/api/stats`).then((r) => r.json());
+  await new Promise((r) => server2.close(r));
+  await t1.close();
+
+  assert.equal(res.leadsToday, 1);
+});
+
+test('bug 3: listing leads uses a constant number of queries (no N+1)', async () => {
+  const t = await startTestServer();
+  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+  for (let i = 0; i < 30; i++) {
+    t.db
+      .prepare('INSERT INTO leads (name, email, message, team) VALUES (?, ?, ?, ?)')
+      .run(`Lead ${i}`, `lead${i}@mail.example`, 'Hello', 'sales');
+  }
+
+  let prepareCalls = 0;
+  const origPrepare = t.db.prepare.bind(t.db);
+  t.db.prepare = (...args) => {
+    prepareCalls += 1;
+    return origPrepare(...args);
+  };
+
+  const res = await t.request('/api/leads', { userId: 1 });
+  await t.close();
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 30);
+  assert.ok(prepareCalls <= 3, `Expected <= 3 DB queries, got ${prepareCalls}`);
 });
