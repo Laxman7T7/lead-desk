@@ -36,15 +36,29 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
 
-    await mailer.send({
-      to: email,
-      subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
-    });
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+    const cleanMessage = message.trim();
+    const cleanSubmissionId = submission_id?.trim() || null;
 
     const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null, clock().toISOString());
+      .prepare(
+        `INSERT INTO leads (name, email, phone, message, team, submission_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(submission_id) WHERE submission_id IS NOT NULL DO NOTHING`,
+      )
+      .run(cleanName, cleanEmail, phone ?? null, cleanMessage, leadTeam, cleanSubmissionId, clock().toISOString());
+
+    if (result.changes === 0 && cleanSubmissionId) {
+      const existing = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(cleanSubmissionId);
+      return res.status(200).json({ id: existing.id, duplicate: true });
+    }
+
+    await mailer.send({
+      to: cleanEmail,
+      subject: 'Thanks for your enquiry',
+      body: `Hi ${cleanName}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+    });
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
@@ -76,13 +90,20 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json(rows);
   });
 
+  function findScopedLead(user, idParam) {
+    const scope = leadScope(user);
+    return db
+      .prepare(`SELECT * FROM leads WHERE leads.id = ? AND (${scope.where})`)
+      .get(Number(idParam), ...scope.params);
+  }
+
   app.get('/api/leads/:id', requireUser, (req, res) => {
-    const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(Number(req.params.id));
+    const lead = findScopedLead(req.user, req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const notes = db
       .prepare(
-        `SELECT notes.id, notes.content AS text, notes.created_at, users.name AS author
+        `SELECT notes.id, COALESCE(notes.content, notes.body) AS text, notes.created_at, users.name AS author
          FROM notes JOIN users ON users.id = notes.author_id
          WHERE notes.lead_id = ? ORDER BY notes.created_at`,
       )
@@ -94,7 +115,7 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   app.post('/api/leads/:id/notes', requireUser, (req, res) => {
     const text = req.body?.text?.trim();
     if (!text) return res.status(400).json({ error: 'Note text is required' });
-    const lead = db.prepare('SELECT id FROM leads WHERE id = ?').get(Number(req.params.id));
+    const lead = findScopedLead(req.user, req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const result = db

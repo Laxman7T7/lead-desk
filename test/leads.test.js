@@ -104,3 +104,65 @@ test('bug 3: listing leads uses a constant number of queries (no N+1)', async ()
   assert.equal(res.body.length, 30);
   assert.ok(prepareCalls <= 3, `Expected <= 3 DB queries, got ${prepareCalls}`);
 });
+
+test('bug 4: manager can only see leads in their own team', async () => {
+  const t = await startTestServer();
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+  await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Sales Lead', email: 's@mail.example', message: 'Quote', team: 'sales' },
+  });
+  const acc = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Accounts Lead', email: 'a@mail.example', message: 'Invoice', team: 'accounts' },
+  });
+
+  const listRes = await t.request('/api/leads', { userId: 2 });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.body.length, 1);
+  assert.equal(listRes.body[0].team, 'sales');
+
+  const detailRes = await t.request(`/api/leads/${acc.body.id}`, { userId: 2 });
+  assert.equal(detailRes.status, 404);
+  await t.close();
+});
+
+test('bug 5: notes created before migration 003 retain their text', async () => {
+  const t = await startTestServer();
+  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+  const lead = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Lead', email: 'l@mail.example', message: 'Hi' },
+  });
+  // Simulate pre-003 note row (only body populated, content is NULL)
+  t.db.prepare('INSERT INTO notes (lead_id, author_id, body) VALUES (?, ?, ?)').run(lead.body.id, 1, 'Called client');
+
+  const res = await t.request(`/api/leads/${lead.body.id}`, { userId: 1 });
+  await t.close();
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.notes.length, 1);
+  assert.equal(res.body.notes[0].text, 'Called client');
+});
+
+test('bug 6: duplicate submission_id creates only one lead and sends only one email', async () => {
+  const t = await startTestServer();
+  const payload = {
+    name: 'Double Tap',
+    email: 'double@mail.example',
+    message: 'Please call',
+    submission_id: 'sub-123-abc',
+  };
+
+  const [r1, r2] = await Promise.all([
+    t.request('/api/leads', { method: 'POST', body: payload }),
+    t.request('/api/leads', { method: 'POST', body: payload }),
+  ]);
+
+  assert.ok([200, 201].includes(r1.status));
+  assert.ok([200, 201].includes(r2.status));
+  assert.equal(r1.body.id, r2.body.id);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+  await t.close();
+});
