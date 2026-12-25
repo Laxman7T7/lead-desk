@@ -5,20 +5,6 @@
 ## User (2026-12-25T10:19:35Z)
 
 <USER_REQUEST>
-Dear Laxman,
-Thank you for your interest in the Software Developer Intern position at Marketing Mojito.
-We appreciate your dedication and enthusiasm throughout the recruitment process. Your impressive resume stood out to us, and we’re excited to see your skills and the creativity you bring to the table.
-To move ahead, please find attached a fun challenge that will help us understand your talent better.
-Assignment Details:
-Use the provided brief to build a simple, functional, and clean web solution.
-Submit your completed assignment within 48 hoursof receiving this email.
-Use the subject line: "Software Developer Intern – Assignment Submission + [Your Name]".
-Attach your resume and any relevant portfolio links or code samples along with your assignment.
-Share your completed assignment at [hr@marketingmojito.com](mailto:hr@marketingmojito.com)We’re excited to see your approach and how you tackle this challenge.
-Good luck!
-Warm Regards,
-Talent Acquisition Team
-
 i want to submit this assignment what can we do to complete this assignment...
 </USER_REQUEST>
 <ADDITIONAL_METADATA>

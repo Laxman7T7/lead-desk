@@ -9,7 +9,6 @@ export default function App() {
   const [users, setUsers] = useState([]);
   const [userId, setUserId] = useState(getUser());
   const [page, setPage] = useState({ name: 'dashboard' });
-
   useEffect(() => {
     api('/users').then(setUsers).catch(() => setUsers([]));
   }, []);
